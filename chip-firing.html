@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Chip-Firing on a 3-Regular Tree — Visual Simulator</title>
+<style>
+  :root {
+    --bg: #f7f7fb;
+    --card: #ffffff;
+    --ink: #111827;
+    --muted: #6b7280;
+    --line: #d1d5db;
+    --active: #fde68a;
+    --node: #f3f4f6;
+    --accent: #2563eb;
+  }
+  html, body { margin:0; padding:0; background:var(--bg); color:var(--ink); font-family: system-ui, -apple-system, Segoe UI, Roboto, Inter, Arial, sans-serif; }
+  .wrap { max-width: 1100px; margin: 24px auto; padding: 0 16px; }
+  h1 { font-size: 22px; margin: 0 0 16px; }
+  .card { background: var(--card); border-radius: 16px; box-shadow: 0 8px 28px rgba(0,0,0,0.06); padding: 16px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .controls label { display:block; font-size:12px; color:var(--muted); margin-bottom:4px; }
+  .row { margin-bottom: 12px; }
+  input[type="range"] { width: 100%; }
+  .btns { display:flex; gap:8px; align-items: center; flex-wrap: wrap; }
+  button { appearance: none; border: 0; border-radius: 10px; padding: 8px 12px; background: var(--ink); color: white; cursor: pointer; font-weight: 600; }
+  button.secondary { background: #e5e7eb; color:#111827; }
+  button.outline { background: transparent; border:1px solid #cbd5e1; color:#111827; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .small { font-size: 12px; color: var(--muted); }
+  .pill { display:inline-block; padding: 4px 8px; border-radius: 999px; background:#eef2ff; color:#1e40af; font-size:12px; }
+  .dist { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+  .dist .chip { background:#f3f4f6; border-radius: 12px; padding: 6px 8px; text-align:center; }
+  .viz { margin-top: 12px; padding: 8px; background:#fff; border-radius: 16px; overflow: hidden; }
+  svg { width: 100%; height: 560px; display:block; }
+  .edge { stroke: var(--line); stroke-width: 2; }
+  .node { stroke: var(--ink); stroke-width: 1.2; }
+  .lbl { fill: var(--muted); font-size: 11px; }
+  .cnt { fill: var(--ink); font-size: 13px; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Chip-Firing on a 3-Regular Tree — Visual Simulator</h1>
+  <div class="card">
+    <div class="grid">
+      <div class="controls">
+        <div class="row">
+          <label>Starting tourists (n): <strong id="nVal">20</strong></label>
+          <input id="nRange" type="range" min="1" max="300" step="1" value="20" />
+        </div>
+        <div class="row">
+          <label>Max depth to render: <strong id="depthVal">5</strong></label>
+          <input id="depthRange" type="range" min="1" max="9" step="1" value="5" />
+        </div>
+        <div class="row">
+          <label>Playback interval (ms): <strong id="speedVal">700</strong></label>
+          <input id="speedRange" type="range" min="120" max="2000" step="20" value="700" />
+        </div>
+
+        <div class="btns row">
+          <button id="playBtn">Play</button>
+          <button id="stepBtn" class="secondary">Step</button>
+          <button id="resetBtn" class="outline">Reset</button>
+          <span class="small">&nbsp;Iteration: <code id="iterOut">0</code> <span id="stableBadge" class="pill" style="display:none">stable</span></span>
+        </div>
+
+        <div class="row">
+          <div class="small" style="margin-bottom:6px"><strong>Depth distribution</strong></div>
+          <div class="dist" id="distGrid"></div>
+        </div>
+
+        <div class="small">
+          <div style="margin-top:8px"><strong>Rules</strong></div>
+          <ul style="margin:6px 0 0 18px;">
+            <li>Every node has 3 neighbors. Root has 3 children; other nodes have 1 parent + 2 children.</li>
+            <li>Synchronous step: any node with count ≥ 3 topples exactly 3 chips (1 to each neighbor).</li>
+            <li>All chips start at the root. Simulation stops when no node has ≥ 3 chips.</li>
+          </ul>
+          <div style="margin-top:6px">Tip: Increase depth if chips reach the frontier; distributions include off-screen depths.</div>
+        </div>
+      </div>
+
+      <div class="viz">
+        <svg id="svg" viewBox="0 0 960 640" preserveAspectRatio="xMidYMid meet" aria-label="visualization">
+          <!-- edges & nodes injected by JS -->
+        </svg>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ---------- Model (infinite 3-regular tree) ---------- */
+function neighbors(u) {
+  if (u === "") return ["a","b","c"];        // root → 3 children
+  const parent = u.slice(0, -1);
+  return [parent, u + "l", u + "r"];         // parent + 2 children
+}
+const depthOf = (u) => u.length;
+
+/* ---------- Simulation state ---------- */
+let nStart = 20;
+let maxDepth = 5;
+let speedMs = 700;
+
+let counts = new Map([["", nStart]]); // chips map: nodeId -> count
+let iter = 0;
+let playing = false;
+let timer = null;
+
+/* ---------- Build finite subtree to render ---------- */
+function buildTree(maxDepth) {
+  const seen = new Set([""]);
+  const nodes = [{ id: "", depth: 0 }];
+  const edgesSet = new Set();
+
+  // BFS within depth
+  const q = [""];
+  while (q.length) {
+    const u = q.shift();
+    const d = depthOf(u);
+    if (d >= maxDepth) continue;
+    for (const v of neighbors(u)) {
+      const dv = depthOf(v);
+      if (dv <= maxDepth) {
+        if (!seen.has(v)) {
+          seen.add(v);
+          nodes.push({ id: v, depth: dv });
+          q.push(v);
+        }
+        const key = [u, v].sort().join("--"); // undirected dedupe
+        edgesSet.add(key);
+      }
+    }
+  }
+
+  const edges = Array.from(edgesSet).map(k => {
+    const [a, b] = k.split("--");
+    return { from: a, to: b };
+  });
+  return { nodes, edges };
+}
+
+/* ---------- Layout (simple tidy layers) ---------- */
+function layout(nodes, width, levelH) {
+  const byDepth = new Map();
+  for (const n of nodes) {
+    if (!byDepth.has(n.depth)) byDepth.set(n.depth, []);
+    byDepth.get(n.depth).push(n.id);
+  }
+  // stable ordering
+  for (const arr of byDepth.values()) arr.sort();
+
+  const pos = new Map();
+  const depths = Array.from(byDepth.keys()).sort((a,b)=>a-b);
+  for (const d of depths) {
+    const arr = byDepth.get(d);
+    const gap = width / (arr.length + 1);
+    arr.forEach((id, i) => {
+      pos.set(id, { x: (i+1)*gap, y: d*levelH + 40 });
+    });
+  }
+  return pos;
+}
+
+/* ---------- One synchronous step ---------- */
+function step(counts) {
+  const deltas = new Map();
+  const add = (k, v) => deltas.set(k, (deltas.get(k) || 0) + v);
+
+  // active nodes: those with >=3
+  const active = [];
+  counts.forEach((c, u) => { if (c >= 3) active.push(u); });
+
+  // topple
+  for (const u of active) {
+    add(u, -3);
+    for (const v of neighbors(u)) add(v, 1);
+  }
+
+  // apply deltas
+  const next = new Map(counts);
+  deltas.forEach((dv, u) => {
+    const nv = (next.get(u) || 0) + dv;
+    if (nv === 0) next.delete(u); else next.set(u, nv);
+  });
+  return next;
+}
+
+function isStable(counts) {
+  let ok = true;
+  counts.forEach(c => { if (c >= 3) ok = false; });
+  return ok;
+}
+
+/* ---------- Rendering ---------- */
+const svg = document.getElementById("svg");
+let renderCache = { nodes: [], edges: [], pos: new Map() };
+
+function rebuildScene() {
+  const tree = buildTree(maxDepth);
+  const pos = layout(tree.nodes, 920, 90);
+  renderCache = { ...tree, pos };
+}
+
+function render() {
+  svg.innerHTML = "";
+  const { nodes, edges, pos } = renderCache;
+
+  // draw edges
+  for (const e of edges) {
+    const a = pos.get(e.from), b = pos.get(e.to);
+    if (!a || !b) continue;
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", a.x); line.setAttribute("y1", a.y);
+    line.setAttribute("x2", b.x); line.setAttribute("y2", b.y);
+    line.setAttribute("class", "edge");
+    svg.appendChild(line);
+  }
+
+  // draw nodes
+  for (const n of nodes) {
+    const p = pos.get(n.id);
+    const c = counts.get(n.id) || 0;
+    const active = c >= 3;
+
+    const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+
+    const circ = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    circ.setAttribute("cx", p.x); circ.setAttribute("cy", p.y);
+    circ.setAttribute("r", 22);
+    circ.setAttribute("class", "node");
+    circ.setAttribute("fill", active ? "var(--active)" : "var(--node)");
+    g.appendChild(circ);
+
+    const lbl = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    lbl.setAttribute("x", p.x); lbl.setAttribute("y", p.y - 28);
+    lbl.setAttribute("text-anchor", "middle");
+    lbl.setAttribute("class", "lbl");
+    lbl.textContent = "d" + n.depth;
+    g.appendChild(lbl);
+
+    const cnt = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    cnt.setAttribute("x", p.x); cnt.setAttribute("y", p.y + 4);
+    cnt.setAttribute("text-anchor", "middle");
+    cnt.setAttribute("class", "cnt");
+    cnt.textContent = String(c);
+    g.appendChild(cnt);
+
+    svg.appendChild(g);
+  }
+
+  // HUD
+  document.getElementById("iterOut").textContent = String(iter);
+  const stable = isStable(counts);
+  document.getElementById("stableBadge").style.display = stable ? "inline-block" : "none";
+
+  // depth distribution (includes off-screen)
+  const hist = new Map();
+  counts.forEach((c, id) => {
+    const d = depthOf(id);
+    hist.set(d, (hist.get(d) || 0) + c);
+  });
+  const depthList = Array.from(hist.entries()).sort((a,b)=>a[0]-b[0]);
+  const distGrid = document.getElementById("distGrid");
+  distGrid.innerHTML = "";
+  for (const [d, c] of depthList) {
+    const div = document.createElement("div");
+    div.className = "chip";
+    div.textContent = `d${d}: ${c}`;
+    distGrid.appendChild(div);
+  }
+}
+
+/* ---------- Controls ---------- */
+const nRange = document.getElementById("nRange");
+const depthRange = document.getElementById("depthRange");
+const speedRange = document.getElementById("speedRange");
+const nVal = document.getElementById("nVal");
+const depthVal = document.getElementById("depthVal");
+const speedVal = document.getElementById("speedVal");
+
+function reset() {
+  counts = new Map([["", nStart]]);
+  iter = 0;
+  stop();
+  render();
+}
+
+function play() {
+  if (playing) return;
+  playing = true;
+  tick();
+}
+
+function stop() {
+  playing = false;
+  if (timer) { clearTimeout(timer); timer = null; }
+}
+
+function tick() {
+  if (!playing) return;
+  if (isStable(counts)) { stop(); render(); return; }
+  counts = step(counts);
+  iter += 1;
+  render();
+  timer = setTimeout(tick, speedMs);
+}
+
+document.getElementById("playBtn").addEventListener("click", () => {
+  if (playing) { stop(); document.getElementById("playBtn").textContent = "Play"; }
+  else { play(); document.getElementById("playBtn").textContent = "Pause"; }
+});
+
+document.getElementById("stepBtn").addEventListener("click", () => {
+  if (isStable(counts)) return;
+  counts = step(counts);
+  iter += 1;
+  render();
+});
+
+document.getElementById("resetBtn").addEventListener("click", () => {
+  reset();
+  document.getElementById("playBtn").textContent = "Play";
+});
+
+nRange.addEventListener("input", (e) => {
+  nStart = parseInt(e.target.value, 10);
+  nVal.textContent = String(nStart);
+  reset();
+});
+
+depthRange.addEventListener("input", (e) => {
+  maxDepth = parseInt(e.target.value, 10);
+  depthVal.textContent = String(maxDepth);
+  rebuildScene();
+  render();
+});
+
+speedRange.addEventListener("input", (e) => {
+  speedMs = parseInt(e.target.value, 10);
+  speedVal.textContent = String(speedMs);
+  if (playing) { stop(); play(); } // restart timer with new speed
+});
+
+/* ---------- Init ---------- */
+rebuildScene();
+render();
+</script>
+</body>
+</html>
